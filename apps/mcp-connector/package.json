@@ -17,7 +17,7 @@
     "cors": "^2.8.5",
     "dotenv": "^18.0.10",
     "axios": "^1.18.0",
-    "zod": "^4.6.6",
+    "zod": "^4.6.7",
     "shared-types": "workspace:*",
     "mcp-sdk": "workspace:*"
   },
