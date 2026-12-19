@@ -3,9 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { HarnessDB } from "../schemas/HarnessDB";
 import { TickDispatcher } from "../dispatcher/TickDispatcher";
 import { type AuditSink, withAudit } from "../compliance/AuditLog";
-import { type AuthPrincipal, type Role, requirePermission, type Permission, ForbiddenError } from "../compliance/Rbac";
-
-const KNOWN_ROLES: readonly Role[] = ["viewer", "operator", "auditor", "admin"];
+import { type AuthPrincipal, type Role, isRole, requirePermission, type Permission, ForbiddenError } from "../compliance/Rbac";
 
 /**
  * Principal-resolution options for the control plane.
@@ -17,9 +15,10 @@ const KNOWN_ROLES: readonly Role[] = ["viewer", "operator", "auditor", "admin"];
  *   trusted proxy. Enable ONLY when a proxy strips client-supplied values and
  *   sets its own from verified authentication. Direct client access with this
  *   on lets anyone claim admin.
- * - `roleAssignments` — server-side subject → roles map. The request subject is
- *   is consulted only for proxy-verified subjects. Unmapped subjects default to
- *   viewer.
+ * - `roleAssignments` — server-side subject → roles map, consulted only when
+ *   trustProxyHeaders is off. Unmapped subjects default to viewer.
+ * - PRECEDENCE (H9): if BOTH are set, trustProxyHeaders wins and
+ *   roleAssignments is ignored entirely; createHarnessServer warns at startup.
  * - neither — every request is treated as viewer (safe default).
  */
 export interface HarnessServerAuthOptions {
@@ -58,6 +57,9 @@ export function createHarnessServer(
 ): http.Server {
   // Default no-op audit sink when none provided
   const sink: AuditSink = auditSink ?? { append: () => {} };
+  if (auth.trustProxyHeaders && auth.roleAssignments) {
+    console.warn("[harness] trustProxyHeaders and roleAssignments both set: proxy headers take precedence, roleAssignments is ignored");
+  }
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://localhost:${port}`);
@@ -89,11 +91,11 @@ export function createHarnessServer(
         const parsed = rolesHeader
           .split(",")
           .map(r => r.trim())
-          .filter((r): r is Role => (KNOWN_ROLES as readonly string[]).includes(r));
+          .filter(isRole);
         roles = parsed.length ? parsed : ["viewer"];
       } else if (auth.roleAssignments) {
         const assigned = Object.hasOwn(auth.roleAssignments, subject) ? auth.roleAssignments[subject] ?? [] : [];
-        const valid = assigned.filter((r): r is Role => (KNOWN_ROLES as readonly string[]).includes(r));
+        const valid = assigned.filter(isRole);
         roles = valid.length ? valid : ["viewer"];
       } else {
         roles = ["viewer"];
