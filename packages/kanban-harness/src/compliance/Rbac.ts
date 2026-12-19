@@ -1,4 +1,7 @@
-export type Role = "viewer" | "operator" | "auditor" | "admin";
+/** Single source of truth for role names (H7: was duplicated in 3 places). */
+export const ROLES = ["viewer", "operator", "auditor", "admin"] as const;
+export type Role = (typeof ROLES)[number];
+export const isRole = (v: unknown): v is Role => typeof v === "string" && (ROLES as readonly string[]).includes(v);
 export type Permission = "task:read" | "task:write" | "task:claim" | "task:transition" | "audit:read" | "admin:manage";
 
 const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {

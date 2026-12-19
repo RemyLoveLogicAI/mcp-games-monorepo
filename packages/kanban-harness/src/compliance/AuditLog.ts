@@ -12,16 +12,24 @@ export const auditEvent = (input: Omit<AuditEvent, "id" | "occurredAt">): AuditE
   ...input, id: randomUUID(), occurredAt: new Date().toISOString(),
 });
 export const withAudit = async <T>(sink: AuditSink, input: Omit<AuditEvent, "id" | "occurredAt"|"outcome">, operation: () => Promise<T>): Promise<T> => {
-  try { const result = await operation(); await sink.append(auditEvent({ ...input, outcome: "allowed" })); return result; }
+  // Audit appends are best-effort and isolated from the operation (H5/H6):
+  // a failing sink must neither mask the original error/denial (H5) nor be
+  // misclassified as one (H6). Sink failures are logged, never thrown.
+  const appendBestEffort = async (event: AuditEvent): Promise<void> => {
+    try { await sink.append(event); }
+    catch (sinkError) { console.error(`[audit] sink append failed (${event.outcome} ${event.action}): ${String(sinkError)}`); }
+  };
+  let result: T;
+  try { result = await operation(); }
   catch (error) {
-    // Authorization denials are audit-worthy in their own right: a rejected
-    // principal attempt must be distinguishable from an operational failure.
     const denied = error instanceof ForbiddenError;
-    await sink.append(auditEvent({
+    await appendBestEffort(auditEvent({
       ...input,
       outcome: denied ? "denied" : "error",
       metadata: denied ? { permission: error.permission } : { error: String(error) },
     }));
     throw error;
   }
+  await appendBestEffort(auditEvent({ ...input, outcome: "allowed" }));
+  return result;
 };

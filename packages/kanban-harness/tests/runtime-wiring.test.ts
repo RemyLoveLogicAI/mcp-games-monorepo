@@ -214,47 +214,45 @@ describe("TickDispatcher with TaskStore — matching-ID lifecycle", () => {
 // ──────────────────────────────────────────────────────────────────────────────
 // HarnessServer RBAC + Audit tests
 // ──────────────────────────────────────────────────────────────────────────────
-describe("HarnessServer RBAC and AuditLog", () => {
-  let db: HarnessDB;
-  let dispatcher: TickDispatcher;
-  let server: http.Server;
-  let port: number;
+
+// H10: shared server-suite scaffolding (was duplicated in both suites below).
+function serverSuite() {
   const auditLog: AuditEvent[] = [];
   const sink: AuditSink = { append: (e) => { auditLog.push(e); } };
-
+  let db: HarnessDB; let dispatcher: TickDispatcher; let server: http.Server; let port: number;
   const request = (method: string, path: string, headers: Record<string, string> = {}, body?: unknown): Promise<{ status: number; data: Record<string, unknown> }> =>
     new Promise((resolve, reject) => {
-      const opts = { method, hostname: "localhost", port, path, headers: { "Content-Type": "application/json", ...headers } };
-      const req = http.request(opts, (res) => {
-        let raw = "";
-        res.on("data", d => (raw += d));
+      const req = http.request({ method, hostname: "localhost", port, path, headers: { "Content-Type": "application/json", ...headers } }, (res) => {
+        let raw = ""; res.on("data", d => (raw += d));
         res.on("end", () => resolve({ status: res.statusCode ?? 0, data: JSON.parse(raw) as Record<string, unknown> }));
       });
       req.on("error", reject);
       if (body) req.write(JSON.stringify(body));
       req.end();
     });
+  const start = async (auth?: Parameters<typeof createHarnessServer>[4]) => {
+    mkdirSync(DB_DIR, { recursive: true }); cleanupDb(TEST_DB);
+    db = new HarnessDB(TEST_DB); dispatcher = new TickDispatcher(db, logTaskHandler);
+    auditLog.length = 0;
+    server = createHarnessServer(db, dispatcher, 0, sink, auth);
+    await new Promise<void>(r => server.once("listening", r));
+    port = (server.address() as AddressInfo).port;
+  };
+  const stop = () => { db.close(); server.close(); cleanupDb(TEST_DB); };
+  return { auditLog, request, start, stop, get db() { return db; } };
+}
+
+describe("HarnessServer RBAC and AuditLog", () => {
+  const suite = serverSuite(); const { auditLog, request, start, stop } = suite;
 
   beforeEach(async () => {
-    mkdirSync(DB_DIR, { recursive: true });
-    cleanupDb(TEST_DB);
-    db = new HarnessDB(TEST_DB);
-    dispatcher = new TickDispatcher(db, logTaskHandler);
-    auditLog.length = 0;
     // NOTE: this suite opts into trusting the X-Principal-Roles header so the
     // RBAC matrix can be exercised directly. In production the headers are NOT
     // trusted (see "principal trust boundary" suite below); enable
     // trustProxyHeaders only behind a proxy that strips client headers.
-    server = createHarnessServer(db, dispatcher, 0, sink, { trustProxyHeaders: true });
-    await new Promise<void>(r => server.once("listening", r));
-    port = (server.address() as AddressInfo).port;
+    await start({ trustProxyHeaders: true });
   });
-
-  afterEach(() => {
-    db.close();
-    server.close();
-    cleanupDb(TEST_DB);
-  });
+  afterEach(stop);
 
   it("GET /health requires no auth", async () => {
     const { status, data } = await request("GET", "/health");
@@ -298,7 +296,7 @@ describe("HarnessServer RBAC and AuditLog", () => {
   });
 
   it("POST /tasks/:id/transition as operator succeeds", async () => {
-    const task = db.create({ title: "T", priority: "medium" });
+    const task = suite.db.create({ title: "T", priority: "medium" });
     const { status, data } = await request("POST", `/tasks/${task.id}/transition`, {
       "X-Principal-Subject": "carol",
       "X-Principal-Roles": "operator",
@@ -334,42 +332,8 @@ describe("HarnessServer RBAC and AuditLog", () => {
 // HarnessServer principal trust boundary (secure defaults)
 // ──────────────────────────────────────────────────────────────────────────────
 describe("HarnessServer principal trust boundary", () => {
-  let db: HarnessDB;
-  let dispatcher: TickDispatcher;
-  let server: http.Server;
-  let port: number;
-  const auditLog: AuditEvent[] = [];
-  const sink: AuditSink = { append: (e) => { auditLog.push(e); } };
-
-  const request = (method: string, path: string, headers: Record<string, string> = {}, body?: unknown): Promise<{ status: number; data: Record<string, unknown> }> =>
-    new Promise((resolve, reject) => {
-      const opts = { method, hostname: "localhost", port, path, headers: { "Content-Type": "application/json", ...headers } };
-      const req = http.request(opts, (res) => {
-        let raw = "";
-        res.on("data", d => (raw += d));
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, data: JSON.parse(raw) as Record<string, unknown> }));
-      });
-      req.on("error", reject);
-      if (body) req.write(JSON.stringify(body));
-      req.end();
-    });
-
-  const startServer = async (auth?: Parameters<typeof createHarnessServer>[4]) => {
-    mkdirSync(DB_DIR, { recursive: true });
-    cleanupDb(TEST_DB);
-    db = new HarnessDB(TEST_DB);
-    dispatcher = new TickDispatcher(db, logTaskHandler);
-    auditLog.length = 0;
-    server = createHarnessServer(db, dispatcher, 0, sink, auth);
-    await new Promise<void>(r => server.once("listening", r));
-    port = (server.address() as AddressInfo).port;
-  };
-
-  afterEach(() => {
-    db.close();
-    server.close();
-    cleanupDb(TEST_DB);
-  });
+  const { auditLog, request, start: startServer, stop } = serverSuite();
+  afterEach(stop);
 
   it("ignores client-asserted X-Principal-Roles by default", async () => {
     await startServer();
